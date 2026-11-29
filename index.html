@@ -1413,6 +1413,7 @@ function renderApic() {
         <button class="btn" id="apicClear">Clear week</button>
         <button class="btn" id="apicPrint">Print order</button>
         <button class="btn" id="apicPrintRecipes">🖨 Print recipes</button>
+        <button class="btn" id="apicBom" title="Excel file laid out like the Apicbase export: raw articles, recipes to create, suppliers">📋 Bill of materials</button>
       </div>
     </div>
     <p class="hint" style="margin:0 0 10px">Use the week strip at the top of the page to move between weeks.
@@ -1527,6 +1528,155 @@ function apicDishTable(rid, portions) {
       return `<tr><td>${esc(v.name || k)} <span class="tag">prepare</span></td>
         <td class="num qty">${nf(q, 0)}</td><td>${esc(u)}</td>
         <td colspan="2" class="muted">made in the kitchen</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+
+/* ---------- Bill of materials for the ticked events, laid out like the Apicbase export ----------
+   Raw is an Apicbase ingredient: what gets bought, a bought cake or dressing included.
+   Made is a sub-recipe. The ones Apicbase marks stockable (steamed rice, quinoa, barley,
+   bulgur, pasta...) are listed under "Recipes to create", and every sub-recipe is taken
+   apart, so the Bill of Materials holds only what is bought (dry rice, water, oil...). */
+const BOM_OUTLET = 'Bella & Bona GmbH NRW';
+
+function bomCollect() {
+  const A = APIC.data, sel = apicSel(), qty = apicQty();
+  const events = [], raw = {}, prep = {};
+  let ev = '';
+  const add = (bag, key, q, unit, name, where) => {
+    let b = toBase(q, unit);
+    const pg = b.base === 'pc' ? pieceG(key) : 0;
+    if (pg) b = { v: b.v * pg, base: 'g' };
+    const row = bag[key] || (bag[key] = { key, name: name || '', units: {} });
+    if (!row.name) row.name = name || '';
+    const conv = +((A.ingredients[key] || {}).conv) > 0 ? +A.ingredients[key].conv : 1;
+    let base = b.base, v = b.v;
+    if (base === 'ml' && !row.units.ml && row.units.g) { base = 'g'; v *= conv; }      // a litre weighs conv kg
+    else if (base === 'g' && !row.units.g && row.units.ml) { base = 'ml'; v /= conv; }
+    const u = row.units[base] || (row.units[base] = { v: 0, by: {} });
+    const origin = ev + '\t' + where;
+    u.v += v; u.by[origin] = (u.by[origin] || 0) + v;
+  };
+  const walk = (id, mult, dish, via, seen) => {
+    const r = A.recipes[String(id)];
+    if (!r || !(mult > 0) || seen.has(String(id))) return;
+    const next = new Set(seen); next.add(String(id));
+    const where = via ? `${dish} › ${via}` : dish;
+    for (const ln of r.lines || []) {
+      const q = (+ln.qty || 0) * mult * (1 + (+ln.waste || 0) / 100);
+      if (!(q > 0)) continue;
+      if (ln.ing) { add(raw, String(ln.ing), q, ln.unit, ln.name, where); continue; }
+      const sub = A.recipes[String(ln.sub)];
+      if (!sub) { add(raw, 'x' + ln.sub, q, ln.unit, ln.name || 'unknown sub-recipe', where); continue; }
+      if (sub.stockable) add(prep, String(ln.sub), q, ln.unit, sub.name, where);
+      const want = toBase(q, ln.unit), batch = apicBatch(sub, want.base);
+      if (!(batch > 0)) { add(raw, 'x' + ln.sub, q, ln.unit, sub.name, where); continue; }
+      walk(ln.sub, want.v / batch, dish, via ? `${via} › ${sub.name}` : sub.name, next);
+    }
+  };
+  for (const [menuId, rows] of Object.entries(qty)) {
+    if (menuId !== 'extra' && !sel[menuId]) continue;
+    const m = A.menus[menuId] || { name: menuId === 'extra' ? 'Added by hand' : menuId };
+    ev = m.name || menuId;
+    const dishes = [];
+    for (const [rid, portions] of Object.entries(rows || {})) {
+      const r = A.recipes[rid];
+      if (!r || !(+portions > 0)) continue;
+      dishes.push({ name: r.name, portions: +portions });
+      walk(rid, (+portions) / (+r.persons || 1), r.name, '', new Set());
+    }
+    if (dishes.length) events.push({ name: ev, from: m.from || '', dishes });
+  }
+  events.sort((a, b) => a.from.localeCompare(b.from) || String(a.name).localeCompare(String(b.name)));
+  return { events, raw, prep };
+}
+
+async function exportBom() {
+  if (!APIC.data) { alert('Press Refresh to fetch the Apicbase data first.'); return; }
+  const B = bomCollect();
+  if (!B.events.length) { alert('Tick an event and type its portions first.'); return; }
+  let X;
+  try { X = await loadXLSX(); } catch (e) { alert('Excel library could not load. Check the internet connection.'); return; }
+  const A = APIC.data, many = B.events.length > 1;
+  const title = many ? `${B.events.length} events, ${(PLAN.week && PLAN.week.label) || apicWeek()}` : B.events[0].name;
+  const head = [title, BOM_OUTLET];
+  const r2 = x => Math.round(x * 100) / 100;
+  const show = (v, base) => { const [x, u] = fromBase(v, base); return [r2(x), u === 'pc' ? 'piece' : u]; };
+  const ingName = r => ((A.ingredients[r.key] || {}).name) || r.name || r.key;
+  const ingUid = r => ((A.ingredients[r.key] || {}).uid) || '';
+  const sorted = (bag, nameFn) => Object.values(bag).map(r => ({ ...r, n: nameFn(r) }))
+    .sort((a, b) => a.n.localeCompare(b.n, 'en', { sensitivity: 'base' }));
+  const sheet = (rows, widths) => { const ws = X.utils.aoa_to_sheet(rows); ws['!cols'] = widths.map(w => ({ wch: w })); return ws; };
+  const evCol = many ? ['Event'] : [];
+  // one line per article and unit; with more than one recipe behind it, a line for each below
+  const breakdown = (rows, uidFn, qtyHead) => {
+    const out = [head, ['Article UID', 'Article Name', qtyHead, qtyHead + ' unit', 'Recipe (origin)', ...evCol]];
+    for (const r of rows) for (const [base, u] of Object.entries(r.units)) {
+      const [q, un] = show(u.v, base);
+      const parts = Object.entries(u.by).map(([o, v]) => [o.split('\t'), v])
+        .sort((a, b) => a[0][0].localeCompare(b[0][0]) || a[0][1].localeCompare(b[0][1]));
+      if (parts.length === 1) { const [[e, w]] = parts[0]; out.push([uidFn(r), r.n, q, un, w, ...(many ? [e] : [])]); continue; }
+      out.push([uidFn(r), r.n, q, un, '', ...(many ? [''] : [])]);
+      for (const [[e, w], v] of parts) { const [q2, u2] = show(v, base); out.push(['', '', q2, u2, w, ...(many ? [e] : [])]); }
+    }
+    return out;
+  };
+  const wb = X.utils.book_new();
+
+  const ov = [head, [], [...evCol, 'Recipe', 'Servings']];
+  for (const e of B.events) for (const d of e.dishes) ov.push([...(many ? [e.name] : []), d.name, d.portions]);
+  X.utils.book_append_sheet(wb, sheet(ov, many ? [40, 70, 10] : [70, 10]), 'Overview');
+
+  const raws = sorted(B.raw, ingName);
+  const bom = [head, [], [], ['Article UID', 'Article Name', 'Order Qty', 'Order Qty unit', 'Pieces']];
+  for (const r of raws) for (const [base, u] of Object.entries(r.units)) {
+    const [q, un] = show(u.v, base), pg = pieceG(r.key);
+    bom.push([ingUid(r), r.n, q, un, pg && base === 'g' ? Math.ceil(u.v / pg - 1e-9) : '']);
+  }
+  X.utils.book_append_sheet(wb, sheet(bom, [14, 60, 12, 14, 8]), 'Bill of Materials');
+
+  const preps = sorted(B.prep, r => r.name || r.key);
+  X.utils.book_append_sheet(wb, sheet(preps.length ? breakdown(preps, () => '', 'Prepare Qty')
+    : [head, ['Nothing to prepare: no stockable sub-recipes in these dishes.']], [14, 45, 12, 16, 70, 40]), 'Recipes to create');
+
+  X.utils.book_append_sheet(wb, sheet(breakdown(raws, ingUid, 'Order Qty'), [14, 50, 12, 14, 80, 40]), 'Detailed Bill of Materials');
+
+  const bySup = {};
+  for (const r of raws) {
+    if (String(r.key).startsWith('x')) continue;               // a sub-recipe Apicbase gives no weight for
+    for (const [base, u] of Object.entries(r.units)) {
+      const l = apicLine(r.key, { v: u.v, base, name: r.n });
+      const price = +((A.packs[r.key] || {}).price);
+      const [q, un] = show(u.v, base);
+      (bySup[l.supplier] = bySup[l.supplier] || []).push({
+        art: l.article || '', item: l.stockItem || r.n, q, un,
+        packs: l.packs == null ? '' : l.packs,
+        cost: l.packs != null && price > 0 ? r2(l.packs * price) : '',
+        price: price > 0 ? r2(price) : '', size: (A.packs[r.key] || {}).content || l.packText || '' });
+    }
+  }
+  const sups = Object.keys(bySup).sort((a, b) => (a.startsWith('-') - b.startsWith('-')) || a.localeCompare(b));
+  for (const s of sups) bySup[s].sort((a, b) => a.item.localeCompare(b.item, 'en', { sensitivity: 'base' }));
+  const total = rows => r2(rows.reduce((t, x) => t + (+x.cost || 0), 0));
+  const pr = [head, ['', '', '', '', '', '', '', '', '', 'Package'],
+    ['Supplier Art #', 'Supplier', 'Stock Item', 'Order Qty', 'Order Qty unit', 'Packages to order', 'Total Order Cost', '', '', 'Cost', 'Size']];
+  for (const s of sups) for (const x of bySup[s]) pr.push([x.art, s, x.item, x.q, x.un, x.packs, x.cost, '', '', x.price, x.size]);
+  pr.push([], ['', '', 'Total', '', '', '', total(sups.flatMap(s => bySup[s]))]);
+  X.utils.book_append_sheet(wb, sheet(pr, [14, 26, 55, 10, 14, 16, 16, 2, 2, 10, 14]), 'Supplier Packages pricing');
+
+  const used = new Set(wb.SheetNames.map(n => n.toLowerCase()));
+  for (const s of sups) {
+    let name = (s.startsWith('-') ? 'No supplier' : s).replace(/[\\\/?*\[\]:]/g, ' ').trim().slice(0, 31) || 'Supplier';
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = name.slice(0, 28) + ' ' + i;
+    used.add(name.toLowerCase());
+    const rows = [head, ['', '', '', '', '', '', '', '', 'Package'],
+      ['Supplier Art #', 'Stock Item', 'Order Qty', 'Order Qty unit', 'Packages to order', 'Total Order Cost', '', '', 'Cost', 'Size']];
+    for (const x of bySup[s]) rows.push([x.art, x.item, x.q, x.un, x.packs, x.cost, '', '', x.price, x.size]);
+    rows.push([], ['', 'Total', '', '', '', total(bySup[s])]);
+    X.utils.book_append_sheet(wb, sheet(rows, [14, 55, 10, 14, 16, 16, 2, 2, 10, 14]), name);
+  }
+
+  const slug = title.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-').replace(/-+/g, '-');
+  X.writeFile(wb, `${new Date().toISOString().slice(0, 10)}-bom-${slug || 'events'}.xlsx`);
 }
 
 /* ---------- Print recipes for selected event ---------- */
@@ -1729,6 +1879,7 @@ document.addEventListener('click', e => {
   if (b.id === 'apicFetch') apicFetch();
   else if (b.id === 'apicPrint') window.print();
   else if (b.id === 'apicPrintRecipes') printRecipes();
+  else if (b.id === 'apicBom') exportBom();
   else if (b.id === 'apicClear') {
     if (!confirm(`Clear every menu and portion for ${PLAN.week.label}? This clears it for the whole team.`)) return;
     CATERPICK[apicWeek()] = {};
