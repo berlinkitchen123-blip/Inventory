@@ -291,7 +291,9 @@ def main():
         except ValueError:
             print(f"  could not read the last sync time ({since}), pulling everything")
     recipes = pages("/products/recipes/", filt)
-    ingredients = pages("/products/ingredients/", filt)
+    # every ingredient each time (a few pages only), so names, article UIDs and conversion
+    # ratios stay complete even for ingredients nobody touched since the last run
+    ingredients = pages("/products/ingredients/")
     stock_items = pages("/products/stock_items/")
     packages = pages("/products/supplier_packages/")
     menus = pages("/products/menus/")      # only ~800, and always worth re-reading whole
@@ -334,6 +336,7 @@ def main():
     ing_rows = {str(i["id"]): {"name": i.get("name") or "",
                                "category": i.get("category") or "",
                                "inUse": bool(i.get("in_use", True)),
+                               "uid": i.get("internal_uid") or "",          # BB000123, the Article UID
                                # kilos in one litre, as set in Apicbase; the planner turns
                                # recipe grams into litre packs with it
                                "conv": num(i.get("conversion_ratio")) or 1} for i in ingredients}
