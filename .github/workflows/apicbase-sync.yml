@@ -5,6 +5,9 @@ name: Sync Apicbase to Firebase
 on:
   schedule:
     - cron: "12 5 * * *"   # every morning, before the Thursday order check
+  push:                     # a change to the sync itself runs it straight away
+    branches: [main]
+    paths: [scripts/sync_apicbase.py]
   workflow_dispatch:
     inputs:
       full:
