@@ -950,6 +950,15 @@ function fromBase(v, base) {
   return [v, base || ''];
 }
 
+/* Apicbase gives a line's waste as a fraction (0.27 = 27 %) of what is bought, and the line
+   quantity as what ends up in the dish, so what has to be bought is quantity / (1 - waste).
+   That is how Apicbase's own bill of materials counts it. */
+function apicWasteFactor(w) {
+  let f = +w || 0;
+  if (f >= 1) f /= 100;                 // in case a value ever comes as a percentage
+  return f > 0 && f < 0.95 ? 1 / (1 - f) : 1;
+}
+
 /* Weight of one batch of a sub-recipe in the unit the dish asks for: the net weight set in
    Apicbase, or else the sum of its own lines (grams and millilitres counted alike), which is
    how Apicbase weighs a recipe that has no net weight set. */
@@ -974,7 +983,7 @@ function apicExplode(id, mult, A, out, prep, notes, seen) {
   if (seen.has(String(id))) { notes.push(`${r.name || id} contains itself, stopped there`); return; }
   const next = new Set(seen); next.add(String(id));
   for (const ln of r.lines || []) {
-    const qty = (+ln.qty || 0) * mult * (1 + (+ln.waste || 0) / 100);
+    const qty = (+ln.qty || 0) * mult * apicWasteFactor(ln.waste);
     if (!(qty > 0)) continue;
     if (ln.ing) { apicAdd(out, String(ln.ing), qty, ln.unit, ln.name); continue; }
     const sub = A.recipes[String(ln.sub)];
@@ -1561,7 +1570,7 @@ function bomCollect() {
     const next = new Set(seen); next.add(String(id));
     const where = via ? `${dish} › ${via}` : dish;
     for (const ln of r.lines || []) {
-      const q = (+ln.qty || 0) * mult * (1 + (+ln.waste || 0) / 100);
+      const q = (+ln.qty || 0) * mult * apicWasteFactor(ln.waste);
       if (!(q > 0)) continue;
       if (ln.ing) { add(raw, String(ln.ing), q, ln.unit, ln.name, where); continue; }
       const sub = A.recipes[String(ln.sub)];
