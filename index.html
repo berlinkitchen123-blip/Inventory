@@ -872,6 +872,14 @@ let APIC_KITCHEN = 'NRW';                // kitchen filter: 'NRW' | 'all'
 try { const k = localStorage.getItem('nrw-apic-kitchen'); if (k) APIC_KITCHEN = k; } catch (e) { /* storage blocked */ }
 let CATERPICK = {};                       // catering picks from Firebase: {week: {menus:{}, qty:{}}}
 
+// Pinned menus: null = show all; Set of menu IDs = show only those.
+// Saved to localStorage so it survives hard refresh. Reset when user clicks Fetch again.
+let APIC_PINNED = null;
+try {
+  const raw = localStorage.getItem('nrw-apic-pinned');
+  if (raw) APIC_PINNED = new Set(JSON.parse(raw));
+} catch (e) { /* storage blocked or bad JSON */ }
+
 const apicWeek = () => (PLAN && PLAN.week && PLAN.week.key) || iso(WEEK);
 const apicSel = () => ((CATERPICK[apicWeek()] || {}).menus) || {};
 const apicQty = () => ((CATERPICK[apicWeek()] || {}).qty) || {};
@@ -904,10 +912,25 @@ async function apicFetch() {
     if (!recipes) throw new Error('No Apicbase data in Firebase yet. Run the daily sync once.');
     APIC.data = { menus: menus || {}, recipes: recipes || {}, ingredients: ingredients || {},
                   packs: packs || {}, meta: meta || {}, events: events || {} };
-    APIC.state = 'ok';
+    // Always show menu picker after a fresh fetch so user can filter what they need
+    APIC_PINNED = null;
+    try { localStorage.removeItem('nrw-apic-pinned'); } catch(e) {}
+    APIC.state = 'pick';
   } catch (e) {
     APIC.error = e.message || String(e); APIC.state = 'error';
   }
+  renderApic();
+}
+
+function apicConfirmPick() {
+  const checks = document.querySelectorAll('#apicPickList input[type=checkbox]');
+  const picked = new Set([...checks].filter(c => c.checked).map(c => c.value));
+  APIC_PINNED = picked.size ? picked : null;  // null = no filter = show all
+  try {
+    if (APIC_PINNED) localStorage.setItem('nrw-apic-pinned', JSON.stringify([...APIC_PINNED]));
+    else localStorage.removeItem('nrw-apic-pinned');
+  } catch(e) {}
+  APIC.state = 'ok';
   renderApic();
 }
 
@@ -1093,12 +1116,13 @@ function apicWeekMenus() {
   }
   // Kitchen filter — hide only menus that explicitly belong to Berlin, Munich or are mini events
   const EXCLUDE = ['BERLIN','(BER)','BER ','MÜNCHEN','MUNICH','(MUC)','MUC ','MINI EVENT','MINI-EVENT'];
-  const filtered = APIC_KITCHEN === 'NRW'
-    ? rows.filter(m => {
-        const n = (m.name || '').toUpperCase();
-        return !EXCLUDE.some(x => n.includes(x));
-      })
+  const kitchenFiltered = APIC_KITCHEN === 'NRW'
+    ? rows.filter(m => { const n = (m.name || '').toUpperCase(); return !EXCLUDE.some(x => n.includes(x)); })
     : rows;
+  // Apply user's pinned selection (set after the picker; null = no filter)
+  const filtered = APIC_PINNED && APIC_PINNED.size
+    ? kitchenFiltered.filter(m => APIC_PINNED.has(m.id))
+    : kitchenFiltered;
   filtered.sort((a, b) => (a.from || '').localeCompare(b.from || '') || a.name.localeCompare(b.name));
   return filtered;
 }
@@ -1437,6 +1461,50 @@ function renderApic() {
     return;
   }
   if (APIC.state === 'loading') { host.innerHTML = apicKeyHtml() + '<p class="cempty">Reading the Apicbase copy…</p>'; return; }
+
+  if (APIC.state === 'pick') {
+    // Show all fetched menus sorted by date — user picks which to show
+    const A = APIC.data;
+    const all = Object.entries(A.menus || {}).map(([id, m]) => ({ id, ...m }))
+      .filter(m => m.name)
+      .sort((a, b) => (a.from || '').localeCompare(b.from || '') || a.name.localeCompare(b.name));
+    const rows = all.map(m => {
+      const dishes = (m.recipes || []).length;
+      const preCheck = !APIC_PINNED || APIC_PINNED.has(m.id);  // pre-tick last selection
+      return `<label style="display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);cursor:pointer">
+        <input type="checkbox" value="${esc(m.id)}"${preCheck ? ' checked' : ''}
+          style="margin-top:2px;width:16px;height:16px;accent-color:var(--saffron);flex:0 0 auto">
+        <span style="flex:1;min-width:0">
+          <span style="font-weight:600;display:block">${esc(m.name)}</span>
+          <span style="font-size:12px;color:var(--ink-3)">${esc(m.from || '?')}${m.to && m.to !== m.from ? ' → ' + esc(m.to) : ''} · ${dishes} dish${dishes === 1 ? '' : 'es'}</span>
+        </span>
+      </label>`;
+    }).join('');
+    host.innerHTML = `${apicKeyHtml()}
+      <div style="max-width:580px">
+        <h3 style="margin:0 0 6px;font-size:16px;font-weight:800">Pick menus to show</h3>
+        <p class="hint" style="margin:0 0 14px">Tick the events you want to work with. The rest are hidden until you fetch again.
+          Your selection is remembered on this device.</p>
+        <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+          <button class="btn tiny" id="apicPickAll">Tick all</button>
+          <button class="btn tiny" id="apicPickNone">Untick all</button>
+        </div>
+        <div id="apicPickList" style="max-height:60vh;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:0 14px">${rows || '<p class="cempty">No menus found in the synced copy.</p>'}</div>
+        <div style="margin-top:14px;display:flex;gap:10px;align-items:center">
+          <button class="btn primary" id="apicPickConfirm">Show selected menus</button>
+          <span class="hint" id="apicPickCount"></span>
+        </div>
+      </div>`;
+    // Live count
+    const updateCount = () => {
+      const n = host.querySelectorAll('#apicPickList input:checked').length;
+      const c = $('#apicPickCount'); if (c) c.textContent = `${n} of ${all.length} selected`;
+    };
+    host.querySelector('#apicPickList')?.addEventListener('change', updateCount);
+    updateCount();
+    return;
+  }
+
   if (APIC.state === 'idle' || APIC.state === 'error') {
     host.innerHTML = `${apicKeyHtml()}<div class="apicIntro">
       <h3>Build a catering order from Apicbase</h3>
@@ -1464,6 +1532,7 @@ function renderApic() {
             <option value="all"${APIC_KITCHEN==='all'?' selected':''}>All kitchens</option>
           </select></label>
         <button class="btn" id="apicFetch">Refresh</button>
+        <button class="btn" id="apicChangePick" title="Pick which menus to show">📋 Change selection${APIC_PINNED ? ` (${APIC_PINNED.size})` : ' (all)'}</button>
         <button class="btn" id="apicClear">Clear week</button>
         <button class="btn" id="apicPrint">Print order</button>
         <button class="btn" id="apicPrintRecipes">🖨 Print recipes</button>
@@ -1864,58 +1933,65 @@ function apicUseRows(byMenu, cols, pg) {
         <span class="uq">${q(d.v, d.base)}</span></span>`).join('')}</td></tr>`).join('');
 }
 
-/* ---------- Cost of Goods Sold — inline in the Apicbase tab ----------
-   Packs × price-per-pack for each ingredient, grouped by supplier.
-   Prices come from the nightly Apicbase sync (average_price_per_package). */
-function cogsCard(lines) {
+/* ---------- Cost of Goods Sold — per event, inline in the Apicbase tab ----------
+   For each selected menu (= one catering event), packs × price summed across all
+   its dishes' ingredients. Prices from the nightly Apicbase sync. */
+function ingCost(ingId, row) {
   const A = APIC.data;
+  if (ingId.startsWith('x')) return 0;
+  const l = apicLine(ingId, row);
+  if (l.packs === null) return 0;
+  const price = +((A.packs[ingId] || {}).price);
+  return price > 0 ? l.packs * price : 0;
+}
+
+function cogsCard(dishes) {
   const r2 = x => Math.round(x * 100) / 100;
   const eur = v => '€ ' + r2(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const bySup = {}, linesBySup = {};
-  let grand = 0, priced = 0, unpriced = 0;
-  for (const l of lines) {
-    const price = +((A.packs[l.id] || {}).price);
-    if (!(price > 0) || l.packs === null) { if (l.packs !== null) unpriced++; continue; }
-    const cost = r2(l.packs * price);
-    grand += cost; priced++;
-    const s = l.supplier || '- no supplier -';
-    bySup[s] = (bySup[s] || 0) + cost;
-    (linesBySup[s] = linesBySup[s] || []).push({ name: l.name, packs: l.packs, price, cost });
+
+  // Group dishes by menu, sum cost per dish
+  const byMenu = {};
+  let anyPrice = false;
+  for (const d of dishes) {
+    if (!byMenu[d.menuId]) {
+      const m = (APIC.data.menus || {})[d.menuId] || {};
+      byMenu[d.menuId] = { name: d.menu, from: m.from || '', cost: 0, portions: 0, unpriced: 0 };
+    }
+    const e = byMenu[d.menuId];
+    e.portions += d.portions;
+    for (const [ingId, row] of Object.entries(d.per || {})) {
+      const c = ingCost(ingId, row);
+      if (c > 0) { e.cost += c; anyPrice = true; }
+      else if (!ingId.startsWith('x')) e.unpriced++;
+    }
   }
-  if (!priced) return `<p class="hint" style="margin-top:14px">No pack prices in Apicbase yet — COGS cannot be calculated.</p>`;
-  const rows = Object.entries(bySup)
-    .sort((a, b) => b[1] - a[1])
-    .map(([s, tot]) => {
-      const items = linesBySup[s] || [];
-      return `<details style="border-top:1px solid rgba(240,181,65,.25)">
-        <summary style="display:flex;justify-content:space-between;padding:7px 16px;cursor:pointer;list-style:none;font-size:14px">
-          <span style="font-weight:600">${esc(s)}</span>
-          <span style="font-variant-numeric:tabular-nums;color:var(--saffron)">${eur(r2(tot))}</span>
-        </summary>
-        <table style="width:100%;border-collapse:collapse;font-size:12.5px;padding:0 8px 8px">
-          <thead><tr style="color:var(--ink-3)">
-            <th style="padding:3px 16px 3px 24px;text-align:left;font-weight:600">Ingredient</th>
-            <th style="padding:3px 8px;text-align:right;font-weight:600">Packs</th>
-            <th style="padding:3px 8px;text-align:right;font-weight:600">Price/pack</th>
-            <th style="padding:3px 16px 3px 8px;text-align:right;font-weight:600">Cost</th>
-          </tr></thead>
-          <tbody>${items.sort((a, b) => b.cost - a.cost).map(x => `<tr style="border-top:1px solid var(--line)">
-            <td style="padding:4px 16px 4px 24px;color:var(--ink-2)">${esc(x.name)}</td>
-            <td style="padding:4px 8px;text-align:right;font-variant-numeric:tabular-nums">${nf(x.packs, 0)}</td>
-            <td style="padding:4px 8px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-3)">${eur(x.price)}</td>
-            <td style="padding:4px 16px 4px 8px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600">${eur(x.cost)}</td>
-          </tr>`).join('')}</tbody>
-        </table>
-      </details>`;
-    }).join('');
-  return `<div style="margin-top:28px;border:2px solid var(--saffron);border-radius:14px;overflow:hidden;max-width:580px">
+
+  if (!anyPrice) return `<p class="hint" style="margin-top:14px">No pack prices in Apicbase yet — COGS cannot be calculated.</p>`;
+
+  const events = Object.values(byMenu).sort((a, b) => a.from.localeCompare(b.from) || a.name.localeCompare(b.name));
+  const grand = r2(events.reduce((s, e) => s + e.cost, 0));
+
+  const rows = events.map(e => `<tr style="border-top:1px solid rgba(240,181,65,.22)">
+    <td style="padding:9px 16px;font-weight:600">${esc(e.name)}</td>
+    <td style="padding:9px 12px;color:var(--ink-3);white-space:nowrap">${esc(e.from)}</td>
+    <td style="padding:9px 12px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-2)">${nf(e.portions, 0)}</td>
+    <td style="padding:9px 16px;text-align:right;font-variant-numeric:tabular-nums;font-weight:800;font-size:16px;color:var(--saffron)">${eur(r2(e.cost))}</td>
+  </tr>${e.unpriced ? `<tr style="border-top:0"><td colspan="4" style="padding:0 16px 7px;font-size:11.5px;color:var(--ink-3)">${e.unpriced} ingredient${e.unpriced === 1 ? '' : 's'} without a price — not counted</td></tr>` : ''}`).join('');
+
+  return `<div style="margin-top:28px;border:2px solid var(--saffron);border-radius:14px;overflow:hidden;max-width:620px">
     <div style="background:var(--saffron);padding:11px 16px;color:#1c1504;display:flex;justify-content:space-between;align-items:center">
       <span style="font-weight:800;font-size:15px">💰 Cost of Goods Sold</span>
-      <span style="font-size:24px;font-weight:900;font-variant-numeric:tabular-nums">${eur(r2(grand))}</span>
+      <span style="font-size:24px;font-weight:900;font-variant-numeric:tabular-nums">${eur(grand)}</span>
     </div>
-    ${rows}
-    ${unpriced ? `<p style="padding:7px 16px;font-size:12px;color:var(--ink-3);border-top:1px solid rgba(240,181,65,.25);margin:0">
-      ${unpriced} ingredient${unpriced === 1 ? '' : 's'} without a price in Apicbase — not counted above</p>` : ''}
+    <table style="width:100%;border-collapse:collapse;font-size:14px">
+      <thead><tr style="color:var(--ink-3);font-size:12px">
+        <th style="padding:5px 16px;text-align:left;font-weight:600">Event</th>
+        <th style="padding:5px 12px;text-align:left;font-weight:600">Date</th>
+        <th style="padding:5px 12px;text-align:right;font-weight:600">Portions</th>
+        <th style="padding:5px 16px;text-align:right;font-weight:600">COGS</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
   </div>`;
 }
 
@@ -1950,7 +2026,7 @@ function paintApicTotals() {
       </table></div></section>`).join('')}
     ${T.notes.length ? `<div class="miss"><h3>Worth knowing</h3>
       <ul>${T.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
-    ${cogsCard(lines)}
+    ${cogsCard(T.dishes)}
     <p class="hint" style="margin-top:14px">Order quantities from synced Apicbase recipes: waste included, stock not subtracted.
       COGS = packs × Apicbase average pack price — verify against the actual invoice.</p>`;
 }
@@ -1986,7 +2062,11 @@ document.addEventListener('click', e => {
     return;
   }
   if (b.id === 'apicTokenSave') { saveApicToken(); return; }
+  if (b.id === 'apicPickConfirm') { apicConfirmPick(); return; }
+  if (b.id === 'apicPickAll') { document.querySelectorAll('#apicPickList input').forEach(c => c.checked = true); document.querySelector('#apicPickList')?.dispatchEvent(new Event('change')); return; }
+  if (b.id === 'apicPickNone') { document.querySelectorAll('#apicPickList input').forEach(c => c.checked = false); document.querySelector('#apicPickList')?.dispatchEvent(new Event('change')); return; }
   if (b.id === 'apicFetch') apicFetch();
+  else if (b.id === 'apicChangePick') { APIC.state = 'pick'; renderApic(); return; }
   else if (b.id === 'apicPrint') window.print();
   else if (b.id === 'apicPrintRecipes') printRecipes();
   else if (b.id === 'apicBom') exportBom();
