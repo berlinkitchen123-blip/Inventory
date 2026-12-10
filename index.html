@@ -1463,23 +1463,10 @@ function renderApic() {
   if (APIC.state === 'loading') { host.innerHTML = apicKeyHtml() + '<p class="cempty">Reading the Apicbase copy…</p>'; return; }
 
   if (APIC.state === 'pick') {
-    // Show only this week's menus (same filter as apicWeekMenus but without pinned applied)
-    const days = (PLAN && PLAN.week && PLAN.week.days) || [];
-    const from = days[0], to = days[days.length - 1];
-    const EXCLUDE = ['BERLIN','(BER)','BER ','MÜNCHEN','MUNICH','(MUC)','MUC ','MINI EVENT','MINI-EVENT'];
-    const A = APIC.data;
-    const all = Object.entries(A.menus || {})
-      .map(([id, m]) => ({ id, ...m }))
-      .filter(m => {
-        if (!m.name) return false;
-        if (from && to && m.from && m.to && (m.to < from || m.from > to)) return false;
-        if (APIC_KITCHEN === 'NRW') {
-          const n = (m.name || '').toUpperCase();
-          if (EXCLUDE.some(x => n.includes(x))) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => (a.from || '').localeCompare(b.from || '') || a.name.localeCompare(b.name));
+    // apicWeekMenus() already applies the week + kitchen filter correctly.
+    // APIC_PINNED was cleared in apicFetch(), so calling it now shows the full
+    // unfiltered week list — exactly what we want the user to pick from.
+    const all = apicWeekMenus();
     const rows = all.map(m => {
       const dishes = (m.recipes || []).length;
       const preCheck = !APIC_PINNED || APIC_PINNED.has(m.id);  // pre-tick last selection
