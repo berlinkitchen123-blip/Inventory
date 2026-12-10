@@ -284,16 +284,44 @@ def main():
         if not os.getenv(key):
             sys.exit(f"{key} is not set.")
 
-    # Resolve the Apicbase token: env var takes priority, then Firebase admin path.
+    # Resolve the Apicbase token.
+    # Priority: env var → Firebase admin/apicbaseToken.
+    # If the env var is set but expired (401), we still fall back to Firebase.
     _fb_token_cache = None
-    if not os.getenv("APICBASE_TOKEN") and not args.dry_run:
-        _fb_token_cache = fb_token()   # need Firebase auth to read the admin path
-        apic_tok = read_token_from_firebase(_fb_token_cache)
-        if not apic_tok:
-            sys.exit("APICBASE_TOKEN is not set and could not be read from Firebase. "
-                     "Paste the token in the NRW Stock Planner → Apicbase tab and save it, "
-                     "or set the APICBASE_TOKEN secret in GitHub.")
-        os.environ["APICBASE_TOKEN"] = apic_tok
+
+    def _resolve_token():
+        global _fb_token_cache
+        env_tok = os.getenv("APICBASE_TOKEN")
+        if env_tok and not args.dry_run:
+            # Quick validation: check the token is still alive before the full run.
+            try:
+                import urllib.request as _ur, urllib.parse as _up
+                _req = _ur.Request(
+                    BASE + "/accounts/outlets/?page_size=1",
+                    headers={"Authorization": f"Bearer {env_tok}", "Accept": "application/json"},
+                )
+                _ur.urlopen(_req, timeout=15)
+                return  # env var is valid, nothing to do
+            except Exception as _e:
+                code = getattr(_e, "code", None)
+                if code == 401:
+                    print(f"  APICBASE_TOKEN in env is expired (401) — trying Firebase fallback")
+                else:
+                    raise  # unexpected error; let it propagate
+
+        if not args.dry_run:
+            _fb_token_cache = fb_token()
+            apic_tok = read_token_from_firebase(_fb_token_cache)
+            if not apic_tok:
+                sys.exit(
+                    "No valid Apicbase token found.\n"
+                    "  • Paste a fresh token in NRW Stock Planner → Apicbase tab → 🔑 Update token, OR\n"
+                    "  • Update the APICBASE_TOKEN secret in GitHub Settings → Secrets."
+                )
+            os.environ["APICBASE_TOKEN"] = apic_tok
+            print(f"  Token loaded from Firebase.")
+
+    _resolve_token()
 
     token = None if args.dry_run else (_fb_token_cache or fb_token())
     since = None
