@@ -56,6 +56,18 @@
       ".read": "auth != null && auth.token.email_verified == true && auth.token.email.toLowerCase().endsWith('@bellabona.com')",
       ".write": false,
       ".comment": "Written by scripts/sync_apicbase.py via the service account. Holds supplier prices - never make this public."
+    },
+    "admin": {
+      ".comment": "Admin-only settings. apicbaseToken is read by sync_apicbase.py via the service account.",
+      "apicbaseToken": {
+        ".read": "auth != null && auth.token.email == 'harsh@bellabona.com'",
+        ".write": "auth != null && auth.token.email == 'harsh@bellabona.com'",
+        ".validate": "newData.hasChildren(['token', 'updatedAt', 'updatedBy'])"
+      },
+      "$other": {
+        ".read": false,
+        ".write": false
+      }
     }
   }
 }

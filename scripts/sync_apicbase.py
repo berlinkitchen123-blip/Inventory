@@ -259,17 +259,43 @@ def build_packs(ingredients, stock_items, packages):
 
 # ---------------------------------------------------------------- main
 
+def read_token_from_firebase(token):
+    """Read the Apicbase token from Firebase admin/apicbaseToken if the env var is not set."""
+    try:
+        url = f"{DB}/admin/apicbaseToken.json"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        if data and data.get("token"):
+            print("  APICBASE_TOKEN read from Firebase admin/apicbaseToken")
+            return data["token"]
+    except Exception as e:
+        print(f"  Could not read APICBASE_TOKEN from Firebase: {e}")
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--max-recipes", type=int, default=0)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    for key in ("APICBASE_TOKEN",) + (() if args.dry_run else ("FIREBASE_SA",)):
+    for key in () if args.dry_run else ("FIREBASE_SA",):
         if not os.getenv(key):
             sys.exit(f"{key} is not set.")
 
-    token = None if args.dry_run else fb_token()
+    # Resolve the Apicbase token: env var takes priority, then Firebase admin path.
+    _fb_token_cache = None
+    if not os.getenv("APICBASE_TOKEN") and not args.dry_run:
+        _fb_token_cache = fb_token()   # need Firebase auth to read the admin path
+        apic_tok = read_token_from_firebase(_fb_token_cache)
+        if not apic_tok:
+            sys.exit("APICBASE_TOKEN is not set and could not be read from Firebase. "
+                     "Paste the token in the NRW Stock Planner → Apicbase tab and save it, "
+                     "or set the APICBASE_TOKEN secret in GitHub.")
+        os.environ["APICBASE_TOKEN"] = apic_tok
+
+    token = None if args.dry_run else (_fb_token_cache or fb_token())
     since = None
     if not args.full and not args.dry_run:
         meta = fb("GET", f"{ROOT}/meta", None, token) or {}

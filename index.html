@@ -868,9 +868,9 @@ function norm2(x) {
 ---------- */
 let APIC = { state: 'idle', error: '', data: null, q: '', saveErr: '', open: '', breakdown: true, beo: null, dishmap: {} };
 try { APIC.breakdown = localStorage.getItem('nrw-apic-breakdown') !== 'off'; } catch (e) { /* storage blocked */ }
-try { const k=localStorage.getItem('nrw-apic-kitchen'); if(k) APIC_KITCHEN=k; } catch(e) {}
-let CATERPICK = {};                       // cater
-let APIC_KITCHEN = 'NRW';                // kitchen filter: 'NRW' | 'all'ing/ from Firebase: {week: {menus:{}, qty:{}}}
+let APIC_KITCHEN = 'NRW';                // kitchen filter: 'NRW' | 'all'
+try { const k = localStorage.getItem('nrw-apic-kitchen'); if (k) APIC_KITCHEN = k; } catch (e) { /* storage blocked */ }
+let CATERPICK = {};                       // catering picks from Firebase: {week: {menus:{}, qty:{}}}
 
 const apicWeek = () => (PLAN && PLAN.week && PLAN.week.key) || iso(WEEK);
 const apicSel = () => ((CATERPICK[apicWeek()] || {}).menus) || {};
@@ -1384,6 +1384,51 @@ function apicApplyBeoPack(text) {
   };
 }
 
+/* ---------- Apicbase API key management (admin only) ----------
+   The token expires weekly. Saving it here writes it to Firebase under admin/apicbaseToken.
+   The nightly sync script (sync_apicbase.py) reads it from Firebase as a fallback when
+   the APICBASE_TOKEN env var is not set, so changing it here is enough — no GitHub needed. */
+let APIC_TOKEN_STATUS = '';  // '', 'saving', 'ok', 'error'
+
+function apicKeyHtml() {
+  if (!USER || USER.email !== 'harsh@bellabona.com') return '';
+  const statusHtml = APIC_TOKEN_STATUS === 'saving' ? '<span class="hint">Saving…</span>'
+    : APIC_TOKEN_STATUS === 'ok' ? '<span class="hint ok">✓ Saved — the nightly sync will use this token</span>'
+    : APIC_TOKEN_STATUS === 'error' ? '<span class="hint bad">✗ Not saved — check your connection</span>' : '';
+  return `<details class="settings" id="apicKeyBox" style="margin-bottom:14px">
+    <summary>🔑 Update Apicbase API token (expires every week)</summary>
+    <p class="hint" style="margin:8px 0 6px">Paste the new token here. It is stored in Firebase and the nightly sync picks it up — no need to touch GitHub Secrets.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
+      <input type="password" id="apicTokenInput" placeholder="eyJ… paste token here"
+        style="flex:1;min-width:280px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;color:var(--ink)">
+      <button class="btn primary" id="apicTokenSave">Save token</button>
+      ${statusHtml}
+    </div>
+  </details>`;
+}
+
+async function saveApicToken() {
+  const input = $('#apicTokenInput');
+  if (!input) return;
+  const token = input.value.trim();
+  if (!token) { APIC_TOKEN_STATUS = 'error'; renderApic(); return; }
+  if (!STORE || !USER) { APIC_TOKEN_STATUS = 'error'; renderApic(); return; }
+  APIC_TOKEN_STATUS = 'saving'; renderApic();
+  try {
+    await STORE.writeRoot('admin/apicbaseToken', {
+      token,
+      updatedAt: new Date().toISOString(),
+      updatedBy: USER.email,
+    });
+    APIC_TOKEN_STATUS = 'ok';
+    input.value = '';
+  } catch (e) {
+    APIC_TOKEN_STATUS = 'error';
+    console.error('Token save failed:', e);
+  }
+  renderApic();
+}
+
 function renderApic() {
   const host = $('#p-apic');
   const a = document.activeElement;
@@ -1391,9 +1436,9 @@ function renderApic() {
     paintApicTotals();        // somebody is typing: never rebuild the list under their cursor
     return;
   }
-  if (APIC.state === 'loading') { host.innerHTML = '<p class="cempty">Reading the Apicbase copy…</p>'; return; }
+  if (APIC.state === 'loading') { host.innerHTML = apicKeyHtml() + '<p class="cempty">Reading the Apicbase copy…</p>'; return; }
   if (APIC.state === 'idle' || APIC.state === 'error') {
-    host.innerHTML = `<div class="apicIntro">
+    host.innerHTML = `${apicKeyHtml()}<div class="apicIntro">
       <h3>Build a catering order from Apicbase</h3>
       <p>Fetch once, then every week shows its own menus. Tick the menus you are cooking,
          type the portions, and you get every ingredient, who sells it and its article number.</p>
@@ -1404,7 +1449,7 @@ function renderApic() {
     return;
   }
   const A = APIC.data, gen = ((A.meta && A.meta.generated) || '').replace('T', ' ').slice(0, 16);
-  host.innerHTML = `
+  host.innerHTML = `${apicKeyHtml()}
     <div class="toolbar">
       <div class="chips">
         <span class="chip">${esc((PLAN.week && PLAN.week.label) || '')}</span>
@@ -1885,6 +1930,7 @@ document.addEventListener('click', e => {
     renderApic();
     return;
   }
+  if (b.id === 'apicTokenSave') { saveApicToken(); return; }
   if (b.id === 'apicFetch') apicFetch();
   else if (b.id === 'apicPrint') window.print();
   else if (b.id === 'apicPrintRecipes') printRecipes();
@@ -2445,6 +2491,8 @@ async function firebaseStore(config) {
     read: path => D.get(D.ref(db, path)).then(s => s.val()),
     connected: cb => D.onValue(D.ref(db, '.info/connected'), snap => cb(!!snap.val())),
     update: changes => D.update(D.ref(db, FB_ROOT), changes),
+    writeRoot: (path, value) => D.set(D.ref(db, path), value),
+    readRoot: path => D.get(D.ref(db, path)).then(s => s.val()),
     now: () => D.serverTimestamp(),
   };
 }
@@ -2571,7 +2619,7 @@ document.addEventListener('change', e => {
   else if ('stock' in d) put({ [`stock/${wk}/${enc(d.stock)}`]: val }, 'stock count');
   else if ('pack' in d) put({ [`packs/${enc(d.pack)}`]: val === null ? 0 : val }, 'pack size');
   else if ('sup' in d) put({ [`suppliers/${enc(d.sup)}`]: el.value }, 'supplier');
-  else if ('order' in b.dataset) toggleOrdered(b.dataset.order);
+  else if ('order' in d) toggleOrdered(d.order);
   else if ('yield' in d) put({ [`yields/${enc(d.yield)}`]: val > 0 ? val : null }, 'yield');
   else if (el.id === 'sBuffer') put({ 'settings/buffer': val === null ? null : Math.min(1, val / 100) }, 'buffer');
   else if (el.id === 'showDishes') { ST.showDishes = el.checked; save(); }
