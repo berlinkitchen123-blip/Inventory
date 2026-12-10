@@ -1463,10 +1463,22 @@ function renderApic() {
   if (APIC.state === 'loading') { host.innerHTML = apicKeyHtml() + '<p class="cempty">Reading the Apicbase copy…</p>'; return; }
 
   if (APIC.state === 'pick') {
-    // Show all fetched menus sorted by date — user picks which to show
+    // Show only this week's menus (same filter as apicWeekMenus but without pinned applied)
+    const days = (PLAN && PLAN.week && PLAN.week.days) || [];
+    const from = days[0], to = days[days.length - 1];
+    const EXCLUDE = ['BERLIN','(BER)','BER ','MÜNCHEN','MUNICH','(MUC)','MUC ','MINI EVENT','MINI-EVENT'];
     const A = APIC.data;
-    const all = Object.entries(A.menus || {}).map(([id, m]) => ({ id, ...m }))
-      .filter(m => m.name)
+    const all = Object.entries(A.menus || {})
+      .map(([id, m]) => ({ id, ...m }))
+      .filter(m => {
+        if (!m.name) return false;
+        if (from && to && m.from && m.to && (m.to < from || m.from > to)) return false;
+        if (APIC_KITCHEN === 'NRW') {
+          const n = (m.name || '').toUpperCase();
+          if (EXCLUDE.some(x => n.includes(x))) return false;
+        }
+        return true;
+      })
       .sort((a, b) => (a.from || '').localeCompare(b.from || '') || a.name.localeCompare(b.name));
     const rows = all.map(m => {
       const dishes = (m.recipes || []).length;
