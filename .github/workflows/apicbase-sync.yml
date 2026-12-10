@@ -10,6 +10,10 @@ on:
     paths: [scripts/sync_apicbase.py]
   workflow_dispatch:
     inputs:
+      apicbase_token:
+        description: "Apicbase API token — paste here when the weekly token expires (leave blank to use the stored secret)"
+        type: string
+        default: ""
       full:
         description: "Re-pull everything instead of only what changed"
         type: boolean
@@ -43,5 +47,5 @@ jobs:
             --max-recipes "${{ inputs.max_recipes || 0 }}"
         env:
           PYTHONUNBUFFERED: "1"   # so progress shows in the log while it runs
-          APICBASE_TOKEN: ${{ secrets.APICBASE_TOKEN }}
+          APICBASE_TOKEN: ${{ inputs.apicbase_token || secrets.APICBASE_TOKEN }}
           FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
