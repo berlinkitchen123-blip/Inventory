@@ -1864,6 +1864,61 @@ function apicUseRows(byMenu, cols, pg) {
         <span class="uq">${q(d.v, d.base)}</span></span>`).join('')}</td></tr>`).join('');
 }
 
+/* ---------- Cost of Goods Sold — inline in the Apicbase tab ----------
+   Packs × price-per-pack for each ingredient, grouped by supplier.
+   Prices come from the nightly Apicbase sync (average_price_per_package). */
+function cogsCard(lines) {
+  const A = APIC.data;
+  const r2 = x => Math.round(x * 100) / 100;
+  const eur = v => '€ ' + r2(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const bySup = {}, linesBySup = {};
+  let grand = 0, priced = 0, unpriced = 0;
+  for (const l of lines) {
+    const price = +((A.packs[l.id] || {}).price);
+    if (!(price > 0) || l.packs === null) { if (l.packs !== null) unpriced++; continue; }
+    const cost = r2(l.packs * price);
+    grand += cost; priced++;
+    const s = l.supplier || '- no supplier -';
+    bySup[s] = (bySup[s] || 0) + cost;
+    (linesBySup[s] = linesBySup[s] || []).push({ name: l.name, packs: l.packs, price, cost });
+  }
+  if (!priced) return `<p class="hint" style="margin-top:14px">No pack prices in Apicbase yet — COGS cannot be calculated.</p>`;
+  const rows = Object.entries(bySup)
+    .sort((a, b) => b[1] - a[1])
+    .map(([s, tot]) => {
+      const items = linesBySup[s] || [];
+      return `<details style="border-top:1px solid rgba(240,181,65,.25)">
+        <summary style="display:flex;justify-content:space-between;padding:7px 16px;cursor:pointer;list-style:none;font-size:14px">
+          <span style="font-weight:600">${esc(s)}</span>
+          <span style="font-variant-numeric:tabular-nums;color:var(--saffron)">${eur(r2(tot))}</span>
+        </summary>
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px;padding:0 8px 8px">
+          <thead><tr style="color:var(--ink-3)">
+            <th style="padding:3px 16px 3px 24px;text-align:left;font-weight:600">Ingredient</th>
+            <th style="padding:3px 8px;text-align:right;font-weight:600">Packs</th>
+            <th style="padding:3px 8px;text-align:right;font-weight:600">Price/pack</th>
+            <th style="padding:3px 16px 3px 8px;text-align:right;font-weight:600">Cost</th>
+          </tr></thead>
+          <tbody>${items.sort((a, b) => b.cost - a.cost).map(x => `<tr style="border-top:1px solid var(--line)">
+            <td style="padding:4px 16px 4px 24px;color:var(--ink-2)">${esc(x.name)}</td>
+            <td style="padding:4px 8px;text-align:right;font-variant-numeric:tabular-nums">${nf(x.packs, 0)}</td>
+            <td style="padding:4px 8px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-3)">${eur(x.price)}</td>
+            <td style="padding:4px 16px 4px 8px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600">${eur(x.cost)}</td>
+          </tr>`).join('')}</tbody>
+        </table>
+      </details>`;
+    }).join('');
+  return `<div style="margin-top:28px;border:2px solid var(--saffron);border-radius:14px;overflow:hidden;max-width:580px">
+    <div style="background:var(--saffron);padding:11px 16px;color:#1c1504;display:flex;justify-content:space-between;align-items:center">
+      <span style="font-weight:800;font-size:15px">💰 Cost of Goods Sold</span>
+      <span style="font-size:24px;font-weight:900;font-variant-numeric:tabular-nums">${eur(r2(grand))}</span>
+    </div>
+    ${rows}
+    ${unpriced ? `<p style="padding:7px 16px;font-size:12px;color:var(--ink-3);border-top:1px solid rgba(240,181,65,.25);margin:0">
+      ${unpriced} ingredient${unpriced === 1 ? '' : 's'} without a price in Apicbase — not counted above</p>` : ''}
+  </div>`;
+}
+
 function paintApicTotals() {
   const el = $('#apicTotals'); if (!el) return;
   const T = apicTotals();
@@ -1895,9 +1950,9 @@ function paintApicTotals() {
       </table></div></section>`).join('')}
     ${T.notes.length ? `<div class="miss"><h3>Worth knowing</h3>
       <ul>${T.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
-    <p class="hint" style="margin-top:18px">Worked out here from the synced Apicbase recipes: portions
-      divided by each recipe's own portion count, waste included, stock not subtracted. The
-      <b>Catering order</b> tab is Apicbase's own calculation — check against it before a large order.</p>`;
+    ${cogsCard(lines)}
+    <p class="hint" style="margin-top:14px">Order quantities from synced Apicbase recipes: waste included, stock not subtracted.
+      COGS = packs × Apicbase average pack price — verify against the actual invoice.</p>`;
 }
 
 /* ----- events ----- */
