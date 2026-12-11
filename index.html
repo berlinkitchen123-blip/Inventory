@@ -907,41 +907,44 @@ async function apicFetch() {
   APIC.state = 'loading'; APIC.error = ''; renderApic();
   try {
     const token = storedApicToken();
-    // Load Firebase data (recipes, ingredients, packs) — these are heavy, stay cached
+
+    // Start Firebase data loading in background (heavy — recipes/ingredients/packs)
     const fbPromise = Promise.all(
       ['recipes', 'ingredients', 'packs', 'meta', 'events'].map(n => STORE.read('apicbase/' + n)));
 
-    // Try to get LIVE menus straight from Apicbase with the stored token
+    // Get menus — live from Apicbase (fast, date-filtered) or fall back to Firebase
     let liveMenus = null;
     if (token) {
       try {
-        liveMenus = await fetchLiveMenus(token);
+        liveMenus = await fetchLiveMenus(token);  // only current ±weeks, 1-2 pages
       } catch (e) {
         if (e.code === 401) {
           APIC.error = 'Token expired — paste a new one above and click Save & Fetch.';
           APIC.state = 'error'; renderApic(); return;
         }
-        // CORS or network error — fall back to Firebase menus silently
         console.warn('Live Apicbase fetch failed, using Firebase cache:', e.message);
       }
     }
-
-    const [recipes, ingredients, packs, meta, events] = await fbPromise;
-    // Menus: live from API (if token worked) or cached from Firebase
     const menus = liveMenus || (await STORE.read('apicbase/menus'));
 
+    // Show picker immediately with live menus — don't make user wait for heavy Firebase data
     APIC.dishmap = await apicDishMap();
-    if (!recipes) throw new Error('No recipe data in Firebase yet — run the GitHub Actions sync once to seed it.');
-    APIC.data = { menus: menus || {}, recipes: recipes || {}, ingredients: ingredients || {},
-                  packs: packs || {}, meta: meta || {}, events: events || {},
-                  _liveMenus: !!liveMenus };
+    APIC.data = { menus: menus || {}, recipes: {}, ingredients: {}, packs: {}, meta: {}, events: {},
+                  _liveMenus: !!liveMenus, _loading: true };
     APIC_PINNED = null;
     try { localStorage.removeItem('nrw-apic-pinned'); } catch(e) {}
     APIC.state = 'pick';
+    renderApic();   // ← picker appears here, user can already select
+
+    // Load the heavy data in background while user picks menus
+    const [recipes, ingredients, packs, meta, events] = await fbPromise;
+    if (!recipes) throw new Error('No recipe data in Firebase yet — run the GitHub Actions sync once to seed it.');
+    APIC.data = { ...APIC.data, recipes: recipes || {}, ingredients: ingredients || {},
+                  packs: packs || {}, meta: meta || {}, events: events || {}, _loading: false };
+    // Don't re-render if user is in the picker — data is ready when they confirm
   } catch (e) {
-    APIC.error = e.message || String(e); APIC.state = 'error';
+    APIC.error = e.message || String(e); APIC.state = 'error'; renderApic();
   }
-  renderApic();
 }
 
 function apicConfirmPick() {
@@ -1497,11 +1500,23 @@ function apicCourseRecipes(m) {
 }
 
 /* Fetch menus directly from Apicbase using the stored token.
+   Only fetches menus within ±5 weeks of the current week to stay fast.
    Returns a menus object in the same shape as the Firebase sync, or throws. */
 async function fetchLiveMenus(token) {
   const headers = { 'Authorization': `Bearer ${token}`, 'Accept': 'application/json' };
   const menus = {};
-  let url = 'https://api.apicbase.com/api/v2/products/menus/?page_size=200';
+  // Date window: 5 weeks back to 8 weeks ahead — covers all practical planning
+  const pad = n => String(n).padStart(2, '0');
+  const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  const from = new Date(); from.setDate(from.getDate() - 35);
+  const to   = new Date(); to.setDate(to.getDate() + 56);
+  // Apicbase: ending_date__gte filters menus that end on or after `from`
+  const params = new URLSearchParams({
+    page_size: 200,
+    ending_date__gte: isoDate(from),
+    starting_date__lte: isoDate(to),
+  });
+  let url = `https://api.apicbase.com/api/v2/products/menus/?${params}`;
   while (url) {
     const r = await fetch(url, { headers });
     if (r.status === 401) throw Object.assign(new Error('Token expired or invalid (401)'), { code: 401 });
