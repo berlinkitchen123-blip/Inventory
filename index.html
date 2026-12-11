@@ -1486,7 +1486,7 @@ function renderApic() {
       const dateMonth = d.slice(5,7);
       const cards = (byDay[d] || []).map(m => {
         const dishes = (m.recipes || []).length;
-        const preCheck = !APIC_PINNED || APIC_PINNED.has(m.id);
+        const preCheck = false;  // always start unticked — user picks manually
         return `<label class="apic-pick-card${preCheck ? ' checked' : ''}">
           <input type="checkbox" value="${esc(m.id)}"${preCheck ? ' checked' : ''} class="apic-pick-cb">
           <span class="apic-pick-tick">${preCheck ? '✓' : ''}</span>
