@@ -1467,45 +1467,75 @@ function renderApic() {
     // APIC_PINNED was cleared in apicFetch(), so calling it now shows the full
     // unfiltered week list — exactly what we want the user to pick from.
     const all = apicWeekMenus();
-    const rows = all.map(m => {
-      const dishes = (m.recipes || []).length;
-      const preCheck = !APIC_PINNED || APIC_PINNED.has(m.id);
-      const dateStr = m.from === m.to ? esc(m.from || '?') : `${esc(m.from || '?')} → ${esc(m.to || '?')}`;
-      return `<label class="apic-pick-card${preCheck ? ' checked' : ''}">
-        <input type="checkbox" value="${esc(m.id)}"${preCheck ? ' checked' : ''} class="apic-pick-cb">
-        <span class="apic-pick-tick">${preCheck ? '✓' : ''}</span>
-        <span class="apic-pick-body">
-          <span class="apic-pick-name">${esc(m.name)}</span>
-          <span class="apic-pick-meta">${dateStr} &nbsp;·&nbsp; ${dishes} dish${dishes === 1 ? '' : 'es'}</span>
-        </span>
-      </label>`;
+    // Build calendar: Mon–Sat columns, events grouped by date
+    const days = (PLAN && PLAN.week && PLAN.week.days) || [];
+    // days[0]=Mon … days[5]=Sat (index 6=Sun rarely has events, skip)
+    const DAY_LABELS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    const byDay = {};
+    days.forEach(d => { byDay[d] = []; });
+    // Menus that span a single day go into that day; week-long menus go into Mon column
+    all.forEach(m => {
+      const target = m.from && byDay[m.from] !== undefined ? m.from : days[0];
+      (byDay[target] = byDay[target] || []).push(m);
+    });
+    const activeDays = days.filter(d => byDay[d] && byDay[d].length > 0);
+
+    const colHtml = (activeDays.length ? activeDays : days).map((d, i) => {
+      const label = DAY_LABELS[i] || '';
+      const dateNum = d.slice(8);   // "09" from "2026-12-09"
+      const dateMonth = d.slice(5,7);
+      const cards = (byDay[d] || []).map(m => {
+        const dishes = (m.recipes || []).length;
+        const preCheck = !APIC_PINNED || APIC_PINNED.has(m.id);
+        return `<label class="apic-pick-card${preCheck ? ' checked' : ''}">
+          <input type="checkbox" value="${esc(m.id)}"${preCheck ? ' checked' : ''} class="apic-pick-cb">
+          <span class="apic-pick-tick">${preCheck ? '✓' : ''}</span>
+          <span class="apic-pick-body">
+            <span class="apic-pick-name">${esc(m.name)}</span>
+            <span class="apic-pick-meta">${dishes} dish${dishes === 1 ? '' : 'es'}</span>
+          </span>
+        </label>`;
+      }).join('') || `<p style="font-size:12px;color:var(--ink-3);text-align:center;padding:12px 0;margin:0">—</p>`;
+      return `<div class="apic-cal-col">
+        <div class="apic-cal-hdr">
+          <span class="apic-cal-day">${label}</span>
+          <span class="apic-cal-date">${dateNum}/${dateMonth}</span>
+        </div>
+        <div class="apic-cal-cells">${cards}</div>
+      </div>`;
     }).join('');
+
     host.innerHTML = `${apicKeyHtml()}
       <style>
-        .apic-pick-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;max-height:65vh;overflow-y:auto;padding:4px 2px}
-        .apic-pick-card{display:flex;align-items:center;gap:12px;padding:14px 16px;border:2px solid var(--line);border-radius:12px;cursor:pointer;transition:border-color .15s,background .15s;background:var(--panel)}
+        .apic-cal{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;min-width:0}
+        .apic-cal-col{flex:0 0 180px;display:flex;flex-direction:column;gap:6px}
+        .apic-cal-hdr{text-align:center;padding:6px 4px 10px;border-bottom:2px solid var(--saffron);margin-bottom:4px}
+        .apic-cal-day{display:block;font-size:11px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.06em}
+        .apic-cal-date{display:block;font-size:20px;font-weight:800;color:var(--ink)}
+        .apic-cal-cells{display:flex;flex-direction:column;gap:7px}
+        .apic-pick-card{display:flex;align-items:flex-start;gap:9px;padding:10px 11px;border:2px solid var(--line);border-radius:10px;cursor:pointer;transition:border-color .15s,background .15s;background:var(--panel);width:100%;box-sizing:border-box}
         .apic-pick-card:hover{border-color:var(--ink-3)}
-        .apic-pick-card.checked{border-color:var(--saffron);background:rgba(240,181,65,.08)}
+        .apic-pick-card.checked{border-color:var(--saffron);background:rgba(240,181,65,.09)}
         .apic-pick-cb{position:absolute;opacity:0;width:0;height:0}
-        .apic-pick-tick{width:24px;height:24px;border-radius:6px;border:2px solid var(--line);flex:0 0 24px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;color:var(--saffron);background:var(--bg);transition:border-color .15s}
-        .apic-pick-card.checked .apic-pick-tick{border-color:var(--saffron);background:var(--saffron);color:#1c1504}
-        .apic-pick-body{display:flex;flex-direction:column;gap:3px;min-width:0}
-        .apic-pick-name{font-weight:700;font-size:14px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .apic-pick-meta{font-size:12px;color:var(--ink-3)}
+        .apic-pick-tick{width:20px;height:20px;border-radius:5px;border:2px solid var(--line);flex:0 0 20px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:900;color:#1c1504;background:var(--bg);margin-top:1px;transition:all .12s}
+        .apic-pick-card.checked .apic-pick-tick{border-color:var(--saffron);background:var(--saffron)}
+        .apic-pick-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+        .apic-pick-name{font-weight:700;font-size:13px;line-height:1.3;word-break:break-word}
+        .apic-pick-meta{font-size:11px;color:var(--ink-3)}
       </style>
-      <div style="max-width:900px">
+      <div>
         <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px">
           <div>
             <h3 style="margin:0 0 4px;font-size:17px;font-weight:800">Pick events for this week</h3>
-            <p class="hint" style="margin:0">Tick what you want to work with. Selection saved on this device — resets on next Fetch.</p>
+            <p class="hint" style="margin:0">Tick what you need. Selection saved on this device — resets on next Fetch.</p>
           </div>
           <div style="display:flex;gap:8px">
             <button class="btn tiny" id="apicPickAll">All</button>
             <button class="btn tiny" id="apicPickNone">None</button>
           </div>
         </div>
-        <div class="apic-pick-grid" id="apicPickList">${rows || '<p class="cempty">No menus found in the synced copy.</p>'}</div>
-        <div style="margin-top:16px;display:flex;gap:12px;align-items:center">
+        <div class="apic-cal" id="apicPickList">${colHtml}</div>
+        <div style="margin-top:4px;display:flex;gap:12px;align-items:center">
           <button class="btn primary" id="apicPickConfirm">Show selected →</button>
           <span class="hint" id="apicPickCount"></span>
         </div>
