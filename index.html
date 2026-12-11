@@ -906,13 +906,35 @@ async function apicFetch() {
   if (APIC.state === 'loading' || !STORE || !USER) return;
   APIC.state = 'loading'; APIC.error = ''; renderApic();
   try {
-    const [menus, recipes, ingredients, packs, meta, events] = await Promise.all(
-      ['menus', 'recipes', 'ingredients', 'packs', 'meta', 'events'].map(n => STORE.read('apicbase/' + n)));
+    const token = storedApicToken();
+    // Load Firebase data (recipes, ingredients, packs) — these are heavy, stay cached
+    const fbPromise = Promise.all(
+      ['recipes', 'ingredients', 'packs', 'meta', 'events'].map(n => STORE.read('apicbase/' + n)));
+
+    // Try to get LIVE menus straight from Apicbase with the stored token
+    let liveMenus = null;
+    if (token) {
+      try {
+        liveMenus = await fetchLiveMenus(token);
+      } catch (e) {
+        if (e.code === 401) {
+          APIC.error = 'Token expired — paste a new one above and click Save & Fetch.';
+          APIC.state = 'error'; renderApic(); return;
+        }
+        // CORS or network error — fall back to Firebase menus silently
+        console.warn('Live Apicbase fetch failed, using Firebase cache:', e.message);
+      }
+    }
+
+    const [recipes, ingredients, packs, meta, events] = await fbPromise;
+    // Menus: live from API (if token worked) or cached from Firebase
+    const menus = liveMenus || (await STORE.read('apicbase/menus'));
+
     APIC.dishmap = await apicDishMap();
-    if (!recipes) throw new Error('No Apicbase data in Firebase yet. Run the daily sync once.');
+    if (!recipes) throw new Error('No recipe data in Firebase yet — run the GitHub Actions sync once to seed it.');
     APIC.data = { menus: menus || {}, recipes: recipes || {}, ingredients: ingredients || {},
-                  packs: packs || {}, meta: meta || {}, events: events || {} };
-    // Always show menu picker after a fresh fetch so user can filter what they need
+                  packs: packs || {}, meta: meta || {}, events: events || {},
+                  _liveMenus: !!liveMenus };
     APIC_PINNED = null;
     try { localStorage.removeItem('nrw-apic-pinned'); } catch(e) {}
     APIC.state = 'pick';
@@ -1408,24 +1430,33 @@ function apicApplyBeoPack(text) {
   };
 }
 
-/* ---------- Apicbase API key management (admin only) ----------
-   The token expires weekly. Saving it here writes it to Firebase under admin/apicbaseToken.
-   The nightly sync script (sync_apicbase.py) reads it from Firebase as a fallback when
-   the APICBASE_TOKEN env var is not set, so changing it here is enough — no GitHub needed. */
-let APIC_TOKEN_STATUS = '';  // '', 'saving', 'ok', 'error'
+/* ---------- Apicbase API key management ----------
+   Token stored in localStorage — no Firebase rules needed.
+   Saving here also tries Firebase (for the nightly GitHub Actions sync).
+   On Fetch, the app calls Apicbase menus directly with this token to get
+   fresh menus immediately, while recipes/ingredients/packs come from Firebase. */
+
+const APIC_TOKEN_KEY = 'nrw-apic-token';
+let APIC_TOKEN_STATUS = '';  // '', 'ok', 'error'
+
+function storedApicToken() {
+  try { return localStorage.getItem(APIC_TOKEN_KEY) || ''; } catch(e) { return ''; }
+}
 
 function apicKeyHtml() {
   if (!USER || USER.email !== 'harsh@bellabona.com') return '';
-  const statusHtml = APIC_TOKEN_STATUS === 'saving' ? '<span class="hint">Saving…</span>'
-    : APIC_TOKEN_STATUS === 'ok' ? '<span class="hint ok">✓ Saved — the nightly sync will use this token</span>'
-    : APIC_TOKEN_STATUS === 'error' ? '<span class="hint bad">✗ Not saved — check your connection</span>' : '';
-  return `<details class="settings" id="apicKeyBox" style="margin-bottom:14px">
-    <summary>🔑 Update Apicbase API token (expires every week)</summary>
-    <p class="hint" style="margin:8px 0 6px">Paste the new token here. It is stored in Firebase and the nightly sync picks it up — no need to touch GitHub Secrets.</p>
+  const hasToken = !!storedApicToken();
+  const statusHtml = APIC_TOKEN_STATUS === 'ok'
+    ? '<span class="hint ok">✓ Saved — click Fetch to load fresh menus</span>'
+    : APIC_TOKEN_STATUS === 'error'
+    ? '<span class="hint bad">✗ Paste a valid token</span>' : '';
+  return `<details class="settings" id="apicKeyBox" style="margin-bottom:14px"${APIC_TOKEN_STATUS === 'error' || !hasToken ? ' open' : ''}>
+    <summary>🔑 Apicbase API token${hasToken ? ' <span class="hint ok" style="font-size:12px">✓ token saved</span>' : ' <span class="hint bad" style="font-size:12px">⚠ no token</span>'}</summary>
+    <p class="hint" style="margin:8px 0 6px">Paste your weekly token. Saved here → used directly on Fetch (no GitHub needed).</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
       <input type="password" id="apicTokenInput" placeholder="eyJ… paste token here"
         style="flex:1;min-width:280px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;color:var(--ink)">
-      <button class="btn primary" id="apicTokenSave">Save token</button>
+      <button class="btn primary" id="apicTokenSave">Save &amp; Fetch</button>
       ${statusHtml}
     </div>
   </details>`;
@@ -1436,21 +1467,56 @@ async function saveApicToken() {
   if (!input) return;
   const token = input.value.trim();
   if (!token) { APIC_TOKEN_STATUS = 'error'; renderApic(); return; }
-  if (!STORE || !USER) { APIC_TOKEN_STATUS = 'error'; renderApic(); return; }
-  APIC_TOKEN_STATUS = 'saving'; renderApic();
-  try {
-    await STORE.writeRoot('admin/apicbaseToken', {
-      token,
-      updatedAt: new Date().toISOString(),
-      updatedBy: USER.email,
-    });
-    APIC_TOKEN_STATUS = 'ok';
-    input.value = '';
-  } catch (e) {
-    APIC_TOKEN_STATUS = 'error';
-    console.error('Token save failed:', e);
+  // Save to localStorage — primary storage, works immediately
+  try { localStorage.setItem(APIC_TOKEN_KEY, token); } catch(e) {}
+  // Also try Firebase so nightly sync picks it up (best-effort)
+  if (STORE && USER) {
+    try { await STORE.writeRoot('admin/apicbaseToken', { token, updatedAt: new Date().toISOString(), updatedBy: USER.email }); } catch(e) {}
   }
+  APIC_TOKEN_STATUS = 'ok';
+  input.value = '';
   renderApic();
+  // Immediately trigger a fetch with the new token
+  apicFetch();
+}
+
+/* Extract Apicbase recipe IDs from a menu's courses array (mirrors sync_apicbase.py course_recipes). */
+function apicCourseRecipes(m) {
+  const out = [], seen = new Set();
+  for (const c of (m.courses || [])) {
+    const links = Array.isArray(c?.recipes) ? c.recipes
+      : (c?.recipes ? [c.recipes] : (typeof c === 'string' ? [c] : []));
+    for (const r of links) {
+      const id = String(r || '').replace(/\/$/, '').split('/').filter(Boolean).pop();
+      if (id && !seen.has(id)) { seen.add(id); out.push(id); }
+    }
+  }
+  return out;
+}
+
+/* Fetch menus directly from Apicbase using the stored token.
+   Returns a menus object in the same shape as the Firebase sync, or throws. */
+async function fetchLiveMenus(token) {
+  const headers = { 'Authorization': `Bearer ${token}`, 'Accept': 'application/json' };
+  const menus = {};
+  let url = 'https://api.apicbase.com/api/v2/products/menus/?page_size=200';
+  while (url) {
+    const r = await fetch(url, { headers });
+    if (r.status === 401) throw Object.assign(new Error('Token expired or invalid (401)'), { code: 401 });
+    if (!r.ok) throw new Error(`Apicbase API error: ${r.status}`);
+    const data = await r.json();
+    for (const m of (data.results || [])) {
+      menus[String(m.id)] = {
+        name: m.name || '',
+        from: (m.starting_date || '').slice(0, 10),
+        to: (m.ending_date || '').slice(0, 10),
+        recipes: apicCourseRecipes(m),
+        courses: (m.courses || []).map(c => (typeof c === 'object' && c?.name) || ''),
+      };
+    }
+    url = data.next || null;
+  }
+  return menus;
 }
 
 function renderApic() {
@@ -1526,7 +1592,9 @@ function renderApic() {
       <div>
         <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px">
           <div>
-            <h3 style="margin:0 0 4px;font-size:17px;font-weight:800">Pick events for this week</h3>
+            <h3 style="margin:0 0 4px;font-size:17px;font-weight:800">Pick events for this week
+              ${APIC.data && APIC.data._liveMenus ? '<span style="font-size:12px;font-weight:600;color:var(--herb);margin-left:8px">● live from Apicbase</span>' : '<span style="font-size:12px;font-weight:600;color:var(--ink-3);margin-left:8px">● from cache</span>'}
+            </h3>
             <p class="hint" style="margin:0">Tick what you need. Selection saved on this device — resets on next Fetch.</p>
           </div>
           <div style="display:flex;gap:8px">
