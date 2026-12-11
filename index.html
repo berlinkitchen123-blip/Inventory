@@ -1061,7 +1061,9 @@ function apicTotals() {
   const A = APIC.data, out = {}, prep = {}, notes = [], dishes = [];
   const qty = apicQty();
   for (const [menuId, rows] of Object.entries(qty)) {
-    if (menuId !== 'extra' && !apicSel()[menuId]) continue;      // menu switched off
+    if (menuId !== 'extra' && !apicSel()[menuId]) continue;
+    // Respect picker selection — only show pinned events
+    if (menuId !== 'extra' && APIC_PINNED && APIC_PINNED.size && !APIC_PINNED.has(menuId)) continue;      // menu switched off
     const menu = A.menus[menuId] || { name: menuId === 'extra' ? 'Added by hand' : menuId };
     for (const [rid, portions] of Object.entries(rows || {})) {
       const r = A.recipes[rid];
